@@ -37,6 +37,8 @@ struct service_config
 
 	/// delay before restarts in seconds
 	uint32_t	delay_time     = 1;
+
+	time_t last_check;
 };
 
 
