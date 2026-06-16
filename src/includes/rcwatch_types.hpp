@@ -3,6 +3,7 @@
 
 #include <string>
 #include <cstdint>
+#include <time.h>
 
 
 
@@ -29,16 +30,20 @@ struct service_config
 
 	/// maximum restart attempts within restart_window
 	uint32_t	max_restart    = 5;
+	uint32_t	restart_counter = 0;
 
 	/// restart window in seconds
-	uint32_t	restart_window = 60;
+	time_t	restart_window = 60;
+	time_t		window_time_start;
+
 
 	backoff_type	backoff_method = BACKOFF_FIXED; 
 
 	/// delay before restarts in seconds
 	uint32_t	delay_time     = 1;
 
-	time_t last_check;
+	time_t		last_check;
+	time_t		last_restart;
 };
 
 
