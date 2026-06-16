@@ -1,171 +1,78 @@
 #include <csignal>
 #include <time.h>
 #include <cstdlib>
-#include <iostream>
 #include <string>
 #include <vector>
-#include <csignal>
 #include <unistd.h>
 
 #include "includes/rcwatch_types.hpp"
 #include "includes/config_manager.hpp"
 #include "includes/process.hpp"
 #include "includes/privilege.hpp"
-#include "includes/ipc.hpp"
 #include "includes/restart_manager.hpp"
+#include "ipc/includes/ipc_pipe.hpp"
+#include "includes/logger.hpp"
 
 
 void rcwatch_watcher();
-void rcwatch_supervisor ();
+void rcwatch_supervisor();
 
 
 std::vector<struct service_config> services;
-int fd[2];
+IPC_pipe i_pipe;
 volatile sig_atomic_t running = 1;
 
 
-void 
-safe_exit_sig_handler (int sig) 
+Logger logger("rcwatch");
+
+
+
+void safe_exit_sig_handler(int sig)
 {
-	running = 0;
+    running = 0;
 }
 
 
 
-
-
-int 
-main () 
+int main()
 {
-	Config_manager config("rcwatch.conf");
-	services = config.parse();
-
-	if (create_pipe(fd) != 0)
-		std::cerr << "error in create pipe";
-
-	int child_pid;
-	if ((child_pid = fork()) == -1)
-		std::cerr << "error in forK()";	
+    Config_manager config("rcwatch.conf");
+    services = config.parse();
 
 
+    if (!i_pipe.create_pipe())
+    {
+        logger.error("failed to create IPC pipe");
+        exit(1);
+    }
 
-	if (child_pid != 0)
-	{
-		std::signal (SIGINT, safe_exit_sig_handler);
-		rcwatch_supervisor();
-		
-	}
 
-	else
-		rcwatch_watcher();
+    int child_pid;
 
-}
+    if ((child_pid = fork()) == -1)
+    {
+        logger.error("fork failed");
+        exit(1);
+    }
 
 
 
+    if (child_pid != 0)
+    {
+        std::signal(SIGINT, safe_exit_sig_handler);
 
+        logger.info(
+            "starting supervisor process pid=" 
+            + std::to_string(getpid())
+        );
 
+        rcwatch_supervisor();
+    }
+    else
+    {
+        rcwatch_watcher();
+    }
 
-void 
-rcwatch_supervisor ()
-{
-	close(fd[1]);
-
-	std::cout
-	<< "[supervisor] started pid="
-	<< getpid()
-	<< "\n";
-
-	while (running)
-	{
-		char buffer[256] = {};
-		int n = read(fd[0], buffer, sizeof(buffer) - 1);
-
-		if (n <= 0)
-			continue;
-
-		buffer[n] = '\0';
-
-		std::string buff(buffer);
-
-		std::cout
-		<< "[supervisor] event received: "
-		<< buff
-		<< "\n";
-
-
-		for (auto &s : services)
-		{
-			pid_t pid = get_pid_by_pidfile(s.pid_file);
-
-			if (s.service_name == buff)
-			{
-				std::cout
-				<< "[supervisor] checking service: "
-				<< s.service_name
-				<< " pid="
-				<< pid
-				<< "\n";
-
-
-				Process_checker pc(pid);
-				time_t now = time(NULL);
-
-
-				if (!pc.process_alive())
-				{
-					std::cout
-					<< "[supervisor] "
-					<< s.service_name
-					<< " is dead\n";
-
-
-					if (now - s.last_restart < s.delay_time)
-					{
-						std::cout
-						<< "[supervisor] restart delayed\n";
-						continue;
-					}
-
-
-					if ((now - s.window_time_start) > s.restart_window
-						|| s.window_time_start == 0)
-					{
-						std::cout
-						<< "[supervisor] new restart window\n";
-
-						s.window_time_start = now;
-						s.restart_counter = 0;
-
-						restart_service(s);
-
-					}
-					else if (s.restart_counter < s.max_restart)
-					{
-						std::cout
-						<< "[supervisor] restarting "
-						<< s.service_name
-						<< " attempt="
-						<< s.restart_counter + 1
-						<< "\n";
-
-						restart_service(s);
-					}
-					else
-					{
-						std::cout
-						<< "[supervisor] max restart reached for "
-						<< s.service_name
-						<< "\n";
-					}
-				}
-			}
-		}
-	}
-
-
-	std::cout
-	<< "[supervisor] stopped\n";
 }
 
 
@@ -173,64 +80,205 @@ rcwatch_supervisor ()
 
 
 
-void
-rcwatch_watcher()
+void rcwatch_supervisor()
 {
-	close(fd[0]);
-
-	privilege_drop("nobody");
+    i_pipe.close_write_end();
 
 
-	std::cout
-	<< "[watcher] started pid="
-	<< getpid()
-	<< "\n";
+    logger.info(
+        "supervisor started pid=" 
+        + std::to_string(getpid())
+    );
 
 
-	while (running)
-	{
-		for (auto &s : services)
-		{
-			time_t now = time(NULL);
-
-			if ((now - s.last_check) >= s.check_interval)
-			{
-				pid_t pid = get_pid_by_pidfile(s.pid_file);
-
-				Process_checker pc(pid);
+    while (running)
+    {
+        std::string buff = i_pipe.read_pipe();
 
 
-				if (!pc.process_alive())
-				{
-					std::cout
-					<< "[watcher] detected dead service "
-					<< s.service_name
-					<< " pid="
-					<< pid
-					<< "\n";
+        if (buff.empty())
+            continue;
 
 
-					write(fd[1],
-					      s.service_name.c_str(),
-					      s.service_name.size());
-				}
-				else
-				{
-					std::cout
-					<< "[watcher] "
-					<< s.service_name
-					<< " ok\n";
-				}
+        logger.info(
+            "event received: " + buff
+        );
 
 
-				s.last_check = now;
-			}
-		}
-
-		sleep(1);
-	}
+        for (auto &s : services)
+        {
+            if (s.service_name != buff)
+                continue;
 
 
-	std::cout
-	<< "[watcher] stopped\n";
+            pid_t pid = get_pid_by_pidfile(s.pid_file);
+
+
+            logger.info(
+                "checking service " 
+                + s.service_name
+                + " pid="
+                + std::to_string(pid)
+            );
+
+
+            Process_checker pc(pid);
+
+            time_t now = time(NULL);
+
+
+
+            if (!pc.process_alive())
+            {
+
+                logger.warning(
+                    "service "
+                    + s.service_name
+                    + " is dead"
+                );
+
+
+                if (now - s.last_restart < s.delay_time)
+                {
+                    logger.info(
+                        "restart delayed for "
+                        + s.service_name
+                    );
+
+                    continue;
+                }
+
+
+
+                if ((now - s.window_time_start) > s.restart_window
+                    || s.window_time_start == 0)
+                {
+
+                    logger.info(
+                        "new restart window for "
+                        + s.service_name
+                    );
+
+
+                    s.window_time_start = now;
+                    s.restart_counter = 0;
+
+
+                    restart_service(s);
+                }
+
+
+
+                else if (s.restart_counter < s.max_restart)
+                {
+
+                    logger.info(
+                        "restarting "
+                        + s.service_name
+                        + " attempt="
+                        + std::to_string(s.restart_counter + 1)
+                    );
+
+
+                    restart_service(s);
+                }
+
+
+
+                else
+                {
+
+                    logger.error(
+                        "max restart limit reached for "
+                        + s.service_name
+                    );
+                }
+            }
+        }
+    }
+
+
+    logger.info("supervisor stopped");
+}
+
+
+
+
+
+
+
+
+void rcwatch_watcher()
+{
+    i_pipe.close_read_end();
+
+
+    privilege_drop("nobody");
+
+
+    logger.info(
+        "watcher started pid="
+        + std::to_string(getpid())
+    );
+
+
+
+    while (running)
+    {
+
+        for (auto &s : services)
+        {
+            time_t now = time(NULL);
+
+
+
+            if ((now - s.last_check) >= s.check_interval)
+            {
+
+                pid_t pid = get_pid_by_pidfile(s.pid_file);
+
+                Process_checker pc(pid);
+
+
+
+                if (!pc.process_alive())
+                {
+
+                    logger.warning(
+                        "detected dead service "
+                        + s.service_name
+                        + " pid="
+                        + std::to_string(pid)
+                    );
+
+
+                    i_pipe.write_to_pipe(
+                        s.service_name
+                    );
+                }
+
+
+                else
+                {
+
+                    logger.info(
+                        "service "
+                        + s.service_name
+                        + " healthy"
+                    );
+
+                }
+
+
+                s.last_check = now;
+            }
+        }
+
+
+        sleep(1);
+    }
+
+
+
+    logger.info("watcher stopped");
 }
