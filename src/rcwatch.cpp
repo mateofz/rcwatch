@@ -34,9 +34,13 @@ void safe_exit_sig_handler(int sig)
 
 
 
-int main()
+int main(int argc, char * argv[])
 {
-    Config_manager config("rcwatch.conf");
+	
+    if (argc < 1)
+	    _exit(1);
+
+    Config_manager config(argv[1]);
     services = config.parse();
 
 
