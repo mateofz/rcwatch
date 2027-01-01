@@ -1,10 +1,12 @@
 #include <signal.h>
 #include <errno.h>
-#include <sys/types.h>
 #include <sys/proc.h>
 #include <sys/user.h>
 #include <sys/sysctl.h>
 #include <stdio.h>
+
+#include "liveness_checker.h"
+
 
 /**
 
@@ -12,10 +14,16 @@
 int 
 is_alive (pid_t pid)
 {
-    if (kill(pid, 0) == 0 || errno == EPERM)
-        return (1);
-    else 
-        return (0);
+    if (kill(pid, 0) == 0)
+        return (ALIVE);
+
+    if (errno == EPERM)
+        return (ALIVE);
+
+    if (errno == ESRCH) 
+        return (NOT_ALIVE);
+
+    return (UNKNOWN)
 }
 
 
@@ -37,16 +45,27 @@ is_zombie (pid_t pid)
 
 	if (sysctl(mib, 4, &kp, &len, NULL, 0) == -1)
 	{
-		return 1;
+		return (ZOMBIE_UNKNOWN);
 	}
 
 	if (len == 0)
 	{
-		return 0;
+		return (ZOMBIE_UNKNOWN);
 	}
 
 	if (kp.ki_stat == SZOMB)
-		return 1;
+		return ZOMBIE;
 
-	return 0;
+	return NOT_ZOMBIE;
+}
+
+
+
+
+
+int check_liveness (pid_t pid)
+{
+	if ((is_alive(pid) == ALIVE) && (is_zombie(pid) == NOT_ZOMBIE))
+		return (ALIVE);
+	return (NOT_ALIVE);
 }
